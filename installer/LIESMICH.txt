@@ -1,0 +1,8 @@
+Diversion Live Monitor 8.8
+
+Router-Teil (Version 8.6.4) - nur bei Bedarf. PowerShell in diesem Ordner oeffnen:
+  powershell -ExecutionPolicy Bypass -File .\Router-Setup.ps1 -Aktion Status
+  Aktionen: Pruefen, Installieren, Status, Entfernen
+
+Das Deinstallieren dieses Programms laesst den Router-Teil und die Protokolle unveraendert.
+Protokolle: %LOCALAPPDATA%\DiversionMonitor
