@@ -2,14 +2,14 @@
 1 ICON "../src/Diversion.ico"
 1 24 "app.manifest"
 1 VERSIONINFO
-FILEVERSION 8,9,0,0
-PRODUCTVERSION 8,9,0,0
+FILEVERSION 8,9,1,0
+PRODUCTVERSION 8,9,1,0
 BEGIN
  BLOCK "StringFileInfo" BEGIN BLOCK "040704B0" BEGIN
   VALUE "FileDescription","Diversion Live Monitor"
   VALUE "ProductName","Diversion Live Monitor"
-  VALUE "FileVersion","8.9"
-  VALUE "ProductVersion","8.9"
+  VALUE "FileVersion","8.9.1"
+  VALUE "ProductVersion","8.9.1"
   VALUE "OriginalFilename","DiversionLiveMonitor.exe"
  END END
  BLOCK "VarFileInfo" BEGIN VALUE "Translation",0x407,1200 END

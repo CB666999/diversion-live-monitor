@@ -1,4 +1,4 @@
-Diversion Live Monitor 8.9
+Diversion Live Monitor 8.9.1
 
 Router-Teil (Version 8.6.4) - nur bei Bedarf. PowerShell in diesem Ordner oeffnen:
   powershell -ExecutionPolicy Bypass -File .\Router-Setup.ps1 -Aktion Status
