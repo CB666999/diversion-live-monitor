@@ -879,7 +879,7 @@ $timer.Add_Tick({
  $w.Index++;if($w.Index -lt $w.Steps.Count){ChangeList $w.Steps[$w.Index] $w.Domain $true}else{if($w.Operation -eq 'Off'){$script:disabled[$w.Domain]='Off'}else{[void]$script:disabled.Remove($w.Domain)};Save-SwitchState;$script:toggleWork=$null;Render;$grid.Invalidate()}
  }else{$script:toggleWork=$null;$grid.Invalidate();$script:actionNotice='Schalter nicht bestaetigt: '+$w.Domain;Write-SwitchLog ('PENDING '+$w.Domain+' '+($m -join ' '))}
  }else{
- $script:actionNotice=if($m -contains 'LIST_ERROR'){'Aktion gestoppt - Switch.log pruefen'}elseif($m -contains 'DNS_TARGET_UNCONFIRMED' -or $m -contains 'DNS_OBSERVATION_PENDING'){'Liste gespeichert - DNS noch nicht bestaetigt'}elseif($m -contains 'LIST_SAVED' -and $m -notcontains 'LIST_ERROR'){'Listenaktion gespeichert'}else{'Listenaktion nicht bestaetigt - siehe Switch.log'}
+ $script:actionNotice=if($m -contains 'LIST_ERROR' -and $m -contains 'LIST_SAVED'){'Liste gespeichert, DNS-Kontrolle danach nicht bestanden - Switch.log pruefen'}elseif($m -contains 'LIST_ERROR'){'Aktion gestoppt, Liste nicht bestaetigt - Switch.log pruefen'}elseif($m -contains 'DNS_TARGET_UNCONFIRMED' -or $m -contains 'DNS_OBSERVATION_PENDING'){'Liste gespeichert - DNS noch nicht bestaetigt'}elseif($m -contains 'LIST_SAVED' -and $m -notcontains 'LIST_ERROR'){'Listenaktion gespeichert'}else{'Listenaktion nicht bestaetigt - siehe Switch.log'}
  }
  }
  if($script:probeJob -and $script:probeJob.State -in @('Completed','Failed','Stopped')){
