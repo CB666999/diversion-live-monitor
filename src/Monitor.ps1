@@ -181,6 +181,13 @@ function Add-LogText([string]$file,[string[]]$lines) {
  $status.Text=$file+': '+$logError
 }
 function Write-SwitchLog([string]$message) {Add-LogText 'Switch.log' ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss')+' '+$message)}
+function Test-MutationResult($messages) {
+ foreach($required in 'LIST_SAVED','WGC_APPLY_OK','MONITOR_SETTLED','DNS_HEALTH_STABLE'){
+  if($messages -notcontains $required){return $false}
+ }
+ if($messages -match '^(LIST_ERROR|SSH_EXIT|WGC_.*(ERROR|FAILED|TIMEOUT|NOT_INSTALLED)|DNS_TARGET_UNCONFIRMED|DNS_HEALTH_NOT_STABLE|HEALTH_JOB_RESTART)'){return $false}
+ return $true
+}
 function ChangeList($action,[string]$explicitDomain="",[bool]$managed=$false) {
  if($script:selfTest -and -not $managed){return}
  if($script:mutation){$status.Text='Eine Listenaktion laeuft bereits.';return}
@@ -190,13 +197,16 @@ function ChangeList($action,[string]$explicitDomain="",[bool]$managed=$false) {
  if($d.Length -gt 253 -or $d -notmatch '^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$' -or $d -match '^\d+(\.\d+)+$'){$status.Text='Bitte zuerst eine Domain in der DNS-Liste anklicken.';return}
  if(-not $managed -and $script:disabled.ContainsKey($d)){$status.Text='Bitte verwalteten Eintrag im Denylist-Fenster bearbeiten.';return}
  $script:actionNotice=''
- Write-SwitchLog "START $action $d VERSION 8.8"
+ if(!(Test-PortGate $action)){$script:toggleWork=$null;if($script:selfTest){$script:selfTest.Abort=$true};return}
+ $script:watch.Begin($d);$script:portWait=$null
+ Write-SelfTest "BEGIN $action $d"
+ Write-SwitchLog "START $action $d VERSION 8.9"
  $verifyMode=if($action -eq 'AddBL'){'On'}elseif($action -eq 'AddWL'){'Off'}else{'Observe'}
  if($script:toggleWork){$verifyMode='None';if($script:toggleWork.Index -eq ($script:toggleWork.Steps.Count-1)){$verifyMode=$script:toggleWork.Operation;if($verifyMode -eq 'Delete'){$verifyMode='Observe'}}}
  if($script:probeJob){Remove-Job $script:probeJob -Force;$script:probeJob=$null};[void]$script:observations.Remove($d);[void]$script:confirmed.Remove($d)
  $script:mutationDomain=$d;$script:mutationAction=$action
  $script:mutationOut=@()
- $script:mutation=Start-Job -ArgumentList $ssh.Source,$target,$action,$d,$verifyMode,$PSScriptRoot -ScriptBlock {param($exe,$dest,$act,$domain,$verifyMode,$monitorRoot)
+ $script:mutation=Start-Job -ArgumentList $ssh.Source,$target,$action,$d,$verifyMode,$PSScriptRoot,$script:watch.Ports -ScriptBlock {param($exe,$dest,$act,$domain,$verifyMode,$monitorRoot,$ports)
  $remote=@'
 set -e
 D=/opt/share/diversion
@@ -211,7 +221,7 @@ owned_pid=0
 owned_since=0
 phase() { echo "PHASE $1 $(date +%s)"; }
 pause_short() { sleep 0.5 2>/dev/null || sleep 1; }
-trap 'rc=$?; if [ "$rc" -ne 0 ]; then echo "ROUTER_EXIT $rc"; fi' EXIT
+trap 'rc=$?; [ "$(cat /tmp/diversion-monitor.busy 2>/dev/null)" != $$ ] || rm -f /tmp/diversion-monitor.busy; if [ "$rc" -ne 0 ]; then echo "ROUTER_EXIT $rc"; fi' EXIT
 workers() {
  ps w | grep -E '[p]rocess[.]div|[e]dit_list process|[u]pdate-blocking|[d]iversion (update|blockinglist)' >/dev/null
 }
@@ -236,15 +246,61 @@ clear_stale() {
  rm "$lock" || return 1
  echo LOCK_REMOVED
 }
+exec 9>/tmp/diversion-monitor.lock
+/usr/bin/flock -n 9 || { echo MONITOR_BUSY; exit 1; }
+echo $$ > /tmp/diversion-monitor.busy
+idle() {
+ [ ! -e "$lock" ] && ! workers && request=$(am_settings_get Diversion_action) && [ -z "$request" ]
+}
+stable() {
+ first=$(pidof dnsmasq) && [ -n "$first" ] || return 1
+ for tick in 1 2 3 4 5; do
+  sleep 1
+  idle && now=$(pidof dnsmasq) && [ "$now" = "$first" ] || return 1
+ done
+}
+finish() {
+ echo LIST_SAVED
+ phase WGC_APPLY
+ if [ "$wgc" = 0 ]; then echo WGC_APPLY_OK; else (
+ set +e
+ #INSERT_APPLY
+ ) || exit 1; fi
+ stable && verified || { echo DNSMASQ_CHANGED; exit 1; }
+ phase SETTLED
+ echo MONITOR_SETTLED
+ exit 0
+}
 phase PRECHECK
-echo "DNSMASQ_BEFORE $(pidof dnsmasq 2>/dev/null || true)"
+
+wgc=1
+[ -f /jffs/dnswgc/enabled ] || { wgc=0; echo WGC_UNUSED; }
+
+# Wait for a running update instead of failing at once; a dead lock is cleared after 60 seconds.
 n=0
-while [ -e "$lock" ]; do
- if clear_stale; then break; fi
- n=$((n+1)); [ "$n" -lt 260 ] || { echo DIVERSION_BUSY; exit 1; }
- [ ! -e "$lock" ] || pause_short
+until idle && stable; do
+  clear_stale || :
+  n=$((n+1)); [ "$n" -lt 40 ] || { echo DIVERSION_BUSY; exit 1; }
+  sleep 2
 done
-[ -z "$(am_settings_get Diversion_action)" ] || { echo WEBUI_BUSY; exit 1; }
+# Disconnected tunnels are skipped; the watchdog updates them when they return.
+n=0
+while [ "$wgc" = 1 ]; do
+  old=""
+  for vpn in 1 2 3 4 5; do
+    [ -e "/sys/class/net/wgc$vpn" ] || continue
+    [ "$(/jffs/dnswgc/dnswgc-engine.sh status "$vpn")" = aktuell ] || old="$old $vpn"
+  done
+  [ -n "$old" ] || break
+  n=$((n+1))
+  if [ "$n" -ge 60 ]; then
+    echo "WGC_PRECHECK_OLD$old"
+    [ ACTION != AddBL ] || { echo "WGC_PRECHECK_ERROR$old"; exit 1; }
+    break
+  fi
+  sleep 2
+done
+
 # Read both personal lists immediately before changing anything.
 cat "$D/list/allowlist" "$D/list/denylist" >/dev/null
 raw="$D/list/$list"
@@ -265,20 +321,20 @@ settled() {
  ! workers || return 1
  return 0
 }
-if settled; then phase SETTLED; echo "DNSMASQ_SETTLED $(pidof dnsmasq 2>/dev/null || true)"; echo LIST_SAVED; exit 0; fi
+if settled; then finish; fi
 # Native denylist removal uses an unanchored regex; refuse collateral removal.
 if [ ACTION = RemoveBL ]; then
  if awk -v d='DOMAIN' '$0 != d && $0 ~ d {found=1} END {exit !found}' "$raw"; then echo REMOVE_COLLISION; exit 1; fi
 fi
 mkdir -p "$D/monitor-backups"
 cp "$raw" "$D/monitor-backups/$list.$(date +%Y%m%d-%H%M%S).$$"
-[ ! -e "$lock" ] || { echo DIVERSION_BUSY; exit 1; }
+idle && current=$(pidof dnsmasq) && [ "$current" = "$first" ] || { echo DIVERSION_BUSY; exit 1; }
 am_settings_set "$key" "$(printf '%s\n' 'DOMAIN' | /opt/bin/base64 --wrap=0)"
 am_settings_set Diversion_sub_action ACTION
 am_settings_set Diversion_action "$list"
 phase NATIVE_START
 owned_since=$(date +%s)
-/bin/sh "$D/webui/process.div" start &
+/bin/sh "$D/webui/process.div" start 9>&- &
 owned_pid=$!
 wait "$owned_pid" || { echo PROCESS_NONZERO; exit 1; }
 phase NATIVE_DONE
@@ -287,7 +343,7 @@ n=0
 while [ "$n" -lt 240 ]; do
  if settled; then
   pause_short
-  if verified && [ ! -e "$lock" ] && ! workers; then phase SETTLED; echo "DNSMASQ_SETTLED $(pidof dnsmasq 2>/dev/null || true)"; echo LIST_SAVED; exit 0; fi
+  if verified && [ ! -e "$lock" ] && ! workers; then finish; fi
  fi
  if [ -f "$lock" ]; then clear_stale || :; fi
  n=$((n+1)); pause_short
@@ -316,21 +372,25 @@ echo LIST_UNCONFIRMED; exit 1
   }
   Start-Health
   try {
+   Add-Type -Path (Join-Path $monitorRoot 'PortWatch.cs') -ErrorAction Stop
+   $preflight=[PortWatch]::new($server,[int[]]@($ports))
+   $preflight.Begin($domain)
    $ready=$false;$guard=[Diagnostics.Stopwatch]::StartNew()
    while($guard.Elapsed.TotalSeconds -lt $(if($act -eq 'AddBL'){60}else{20})){
     $samples=@(Read-Health)
-    foreach($sample in $samples){if($sample -eq 'HEALTH_READY'){$ready=$true};if($sample -match '^HEALTH_SAMPLE \d+ FAIL '){$ready=$false};if($sample -like 'HEALTH_*'){ $sample }}
-    if($ready){break};Start-Sleep -Milliseconds 250
+    foreach($sample in $samples){if($sample -like 'HEALTH_JOB_RESTART*'){$ready=$false};if($sample -eq 'HEALTH_READY'){$ready=$true};if($sample -match '^HEALTH_SAMPLE \d+ FAIL '){$ready=$false};if($sample -like 'HEALTH_*'){ $sample }}
+    if($ready -and $preflight.Stable){break};Start-Sleep -Milliseconds 250
    }
-   # Only a new block waits for healthy DNS; removals and releases must stay possible as repair.
+   # Only a new block needs healthy DNS; removals and releases must stay possible as repair.
+   if(!$preflight.Stable){$preflight.Report();'PORTS_PRECHECK_FAILED';if($act -eq 'AddBL'){'LIST_ERROR';return}}
+   $preflight.Close()
    if(-not $ready){'DNS_HEALTH_PRECHECK_FAILED';if($act -eq 'AddBL'){'LIST_ERROR';return}}
-  $remote=$remote.Replace('ACTION',$act).Replace('DOMAIN',$domain).Replace("`r",'')
+   $apply=[IO.File]::ReadAllText((Join-Path $monitorRoot 'router/dnswgc-apply.sh'))
+   $remote=$remote.Replace('ACTION',$act).Replace('DOMAIN',$domain).Replace('#INSERT_APPLY',$apply).Replace("`r",'')
  $payload=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($remote))
  & $exe -p 22 -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 $dest "printf '%s' '$payload' | base64 -d | /bin/sh"
  if($LASTEXITCODE -ne 0){"SSH_EXIT $LASTEXITCODE";'LIST_ERROR'}
  elseif($verifyMode -in @('Off','On','Observe')){
-  'PHASE WGC_APPLY '+[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-  & $exe -p 22 -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 $dest 'if [ -x /jffs/dnswgc/dnswgc-apply.sh ]; then /jffs/dnswgc/dnswgc-apply.sh; else echo WGC_NOT_INSTALLED; fi'
   'PHASE DNS_START '+[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
   $ok=$false;$observed='Unknown';$attempts=0;$timeouts=0;$negative=0;$positive=0;$probeClock=[Diagnostics.Stopwatch]::StartNew()
   $deadline=[DateTime]::UtcNow.AddSeconds($(if($verifyMode -eq 'Observe'){30}else{90}))
@@ -378,13 +438,15 @@ echo LIST_UNCONFIRMED; exit 1
    $after=[DateTime]::UtcNow.Ticks;$stable=0;$guard.Restart()
    while($guard.Elapsed.TotalSeconds -lt 120){
     foreach($sample in @(Read-Health)){
+     if($sample -like 'HEALTH_JOB_RESTART*'){$stable=0}
      if($sample -match '^HEALTH_SAMPLE (\d+) (OK|FAIL) '){if([long]$Matches[1] -ge $after){if($Matches[2] -eq 'OK'){$stable++}else{$stable=0}}}
      if($sample -like 'HEALTH_*'){$sample}
     }
     if($stable -ge 40){break};Start-Sleep -Milliseconds 250
    }
-   if($stable -ge 40){'DNS_HEALTH_STABLE'}else{'DNS_HEALTH_NOT_STABLE'}
+   if($stable -ge 40){'DNS_HEALTH_STABLE'}else{'DNS_HEALTH_NOT_STABLE';'LIST_ERROR'}
   } finally {
+   if($preflight){$preflight.Close()}
    New-Item -ItemType File -Path $healthFile -Force | Out-Null
    [void]$hs.Handle.AsyncWaitHandle.WaitOne(5000)
    Read-Health $false
@@ -405,6 +467,7 @@ function Save-SwitchState {
 }
 function Start-DenySwitch([string]$d,[string]$operation){
  if($script:mutation -or $script:toggleWork -or -not $script:listsReady){return}
+ if($operation -eq 'On' -and !(Test-PortGate 'AddBL')){return}
  if($operation -eq 'Retry'){
   if(-not $script:disabled.ContainsKey($d)){return}
   switch($script:disabled[$d]){
@@ -658,7 +721,7 @@ function Write-SelfTest($message){
  Add-LogText 'SelfTest.log' ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss.fff')+' '+$message)
 }
 function Start-SelfTest {
- Write-SelfTest 'F9 REQUEST VERSION 8.8'
+ Write-SelfTest 'F9 REQUEST VERSION 8.9'
  if($script:selfTest -or $script:selfTestRequested){Write-SelfTest 'IGNORED already requested';return}
  $script:selfTestRequested=Get-Date
 }
@@ -672,7 +735,7 @@ function Test-Interrupted {
 }
 function Start-QueuedSelfTest {
  if(-not $script:selfTestRequested){return}
- if($script:mutation -or $script:toggleWork -or -not $script:listsReady){
+ if(!$script:watch.Ready -or $script:mutation -or $script:toggleWork -or -not $script:listsReady){
   if(((Get-Date)-$script:selfTestRequested).TotalSeconds -gt 180){Write-SelfTest 'ABORT readiness timeout';$script:selfTestRequested=$null};return
  }
  $script:selfTestRequested=$null
@@ -680,16 +743,20 @@ function Start-QueuedSelfTest {
  # Leftover of an interrupted run: the log shows START (lists were clear then) without a later END.
  if(($script:allow.ContainsKey($d) -or $script:deny.ContainsKey($d) -or $script:disabled.ContainsKey($d)) -and (Test-Interrupted)){
   Write-SelfTest 'RECOVERY removing example.com left by an interrupted self-test'
-  $script:testEvidence=$null;$script:selfTest=@{Index=1;Started=$false;At=(Get-Date).AddSeconds(-5);Failed=$false;Abort=$false;Lost=0;MaxOut=0;Cleanup=0;Clock=$null;Steps=@('Recovery');Restart=$true};return
+  $script:testEvidence=$null;$script:selfTest=@{Index=1;Started=$false;At=(Get-Date).AddSeconds(-5);Failed=$false;Abort=$false;Lost=0;MaxOut=0;MainOut=0;Cleanup=0;Clock=$null;Steps=@('Recovery');Restart=$true};return
  }
  foreach($k in @($script:allow.Keys)+@($script:deny.Keys)+@($script:disabled.Keys)){if($k -eq $d -or $k.EndsWith('.'+$d) -or $d.EndsWith('.'+$k)){Write-SelfTest 'ABORT existing related rule';return}}
  $part='';try{$part=[string](& $ssh.Source -p 22 -o BatchMode=yes -o ConnectTimeout=5 $target 'if [ -f /jffs/dnswgc/enabled ]; then echo WGC_INSTALLED; else echo WGC_NOT_INSTALLED; fi')}catch{}
  if($part -notmatch 'WGC_INSTALLED'){Write-SelfTest 'ABORT Router-Teil fehlt oder Router nicht erreichbar. Zuerst: Router-Setup.ps1 -Aktion Installieren';$status.Text='Selbsttest: Router-Teil ist nicht installiert.';return}
- $script:testEvidence=$null;$script:selfTest=@{Index=0;Started=$false;At=Get-Date;Failed=$false;Abort=$false;Lost=0;MaxOut=0;Cleanup=0;Clock=$null;Steps=@('AddBL','Off','On','RemoveBL','AddWL','RemoveWL')}
+ $script:testEvidence=$null;$script:selfTest=@{Index=0;Started=$false;At=Get-Date;Failed=$false;Abort=$false;Lost=0;MaxOut=0;MainOut=0;Cleanup=0;Clock=$null;Steps=@('AddBL','Off','On','RemoveBL','AddWL','RemoveWL')}
  Write-SelfTest 'START example.com; initial personal lists clear for domain'
 }
 function Invoke-SelfTestTick {
- if(-not $script:selfTest -or $script:mutation -or $script:toggleWork -or -not $script:listsReady){return}
+ if(-not $script:selfTest -or $script:mutation -or $script:toggleWork){return}
+ if((-not $script:listsReady) -and ((Get-Date)-$script:selfTest.At).TotalSeconds -gt 900){
+  Write-SelfTest 'STOP failed=True; Listen nicht lesbar, example.com und Schalterzustand pruefen';$script:selfTest=$null;return
+ }
+ if(-not $script:listsReady){return}
  $t=$script:selfTest;$d='example.com';$a=$script:allow.ContainsKey($d);$b=$script:deny.ContainsKey($d);$state=[string]$script:disabled[$d]
  if($t.Index -ge $t.Steps.Count){
   if(($a -or $b -or $state) -and $t.Cleanup -lt 6){
@@ -701,7 +768,8 @@ function Invoke-SelfTestTick {
    else{ChangeList 'RemoveWL' $d $true}
    return
   }
-  Write-SelfTest "END personal state restored=$(-not ($a -or $b -or $state)); failed=$($t.Failed); DNS_LOST=$($t.Lost); MAX_OUTAGE_MS=$($t.MaxOut)";$script:selfTest=$null;if($t.Restart -and -not ($a -or $b -or $state)){$script:selfTestRequested=Get-Date};return
+  if($a -or $b -or $state -or $t.Lost -gt 0){$t.Failed=$true}
+  Write-SelfTest "END personal state restored=$(-not ($a -or $b -or $state)); failed=$($t.Failed); DNS_LOST=$($t.Lost); MAX_OUTAGE_MS=$($t.MaxOut); MAIN_DNS_OUTAGE_S=$($t.MainOut)";$script:selfTest=$null;if($t.Restart -and -not ($a -or $b -or $state)){$script:selfTestRequested=Get-Date};return
  }
  $step=$t.Steps[$t.Index]
  if(-not $t.Started){
@@ -712,10 +780,17 @@ function Invoke-SelfTestTick {
  }
  $expected=if($step -in @('AddBL','On')){'Gesperrt'}else{'Erlaubt'}
  $ruleOK=switch($step){'AddBL'{$b -and -not $a};'On'{$b -and -not $a -and -not $state};'Off'{$a -and -not $b -and $state -eq 'Off'};'RemoveBL'{-not ($a -or $b -or $state)};'AddWL'{$a -and -not $b};'RemoveWL'{-not ($a -or $b -or $state)}}
- $c=$script:confirmed[$d];if($script:testEvidence -and $script:testEvidence.At -ge $t.At){$c=$script:testEvidence};$dnsOK=$c -and $c.Kind -eq $expected -and $c.At -ge $t.At
+ $c=$null;if($script:testEvidence -and $script:testEvidence.At -ge $t.At){$c=$script:testEvidence};$dnsOK=$c -and $c.Kind -eq $expected -and $c.At -ge $t.At
  if(-not $t.Abort -and $ruleOK -and $dnsOK){
+  if(!$t.Verifying){$t.Verifying=Get-Date;$script:watch.Verify();return}
+  if(!$script:watch.Verified -and ((Get-Date)-$t.Verifying).TotalSeconds -lt 8){return}
+  $t.Verifying=$null
+  Write-Ports "F9 $step"
+  if(!$script:watch.Stable){$t.Abort=$true;return}
+  $verdict='PASS'
+  if(!$script:watch.Clean -or !$script:watch.Matches(($expected -eq 'Gesperrt')) -or $t.Lost -gt $t.LostBefore){$t.Failed=$true;$verdict='FAIL'}
   $ms=[int]$t.Clock.ElapsedMilliseconds;$visual=Get-LiveSwitchState @($d,$expected)
-  Write-SelfTest "PASS $step ${ms}ms DNS=$expected switch=$visual DNS_LOST=$($t.Lost-$t.LostBefore)"
+  Write-SelfTest "$verdict $step ${ms}ms DNS=$expected switch=$visual DNS_LOST=$($t.Lost-$t.LostBefore)"
   $t.Index=[int]$t.Index+1;$t.Started=$false;$t.At=Get-Date;$t.Clock=$null;return
  }
  # No mutation is running here, so this only waits for the DNS follow-up observation.
@@ -724,14 +799,16 @@ function Invoke-SelfTestTick {
 $f.KeyPreview=$true
 $f.Add_KeyDown({param($sender,$e) if($e.KeyCode -eq 'F9'){$e.Handled=$true;Start-SelfTest}})
 
+. (Join-Path $PSScriptRoot 'Telemetry.ps1')
 $timer.Add_Tick({
  if($script:tickBusy){return};$script:tickBusy=$true
  try {
+ try{Update-Telemetry}catch{Write-SelfTest ("METRICS_ERROR "+$_.Exception.Message)}
  if($script:filterJob -and $script:filterJob.State -in @('Completed','Failed','Stopped')){
  $fr=@(Receive-Job $script:filterJob -ErrorAction SilentlyContinue);Remove-Job $script:filterJob -Force;$script:filterJob=$null
  if(($fr -contains 'READY') -or (($fr -contains 'UNCHANGED') -and -not $script:filterIndex)){
  $gen=(Get-Content (Join-Path $script:filterCache 'current.txt') -Raw).Trim();$dir=Join-Path $script:filterCache $gen;$next=New-Object DiversionFilterIndex;$next.Load((Join-Path $dir 'index.tsv'));$script:filterNames=@(Get-Content (Join-Path $dir 'names.txt') | ForEach-Object {Get-FilterName $_});$script:filterIndex=$next;$script:filterError=''
- }elseif($fr -notcontains 'UNCHANGED'){$script:filterError=($fr -join ' ');if(!$script:filterError){$script:filterError='Filterjob fehlgeschlagen'};Add-Content (Join-Path $script:dataDir 'Filter-Sync.log') ((Get-Date).ToString()+' '+$script:filterError);$script:filterTime=Get-Date}else{$script:filterError=''}
+ }elseif($fr -notcontains 'UNCHANGED'){$script:filterError=($fr -join ' ');if(!$script:filterError){$script:filterError='Filterjob fehlgeschlagen'};Add-Content (Join-Path $script:dataDir 'Filter-Sync.log') ((Get-Date).ToString()+' '+$script:filterError)}else{$script:filterError=''}
  Render;$grid.Invalidate()
  }
  if(-not $script:filterJob -and -not $script:mutation -and -not $script:selfTest -and ((Get-Date)-$script:filterTime).TotalSeconds -ge 300){$script:filterTime=Get-Date;$script:filterJob=Start-Job -FilePath (Join-Path $PSScriptRoot 'FilterIndex.ps1') -ArgumentList $ssh.Source,$target,$script:filterCache,$script:filterSource,$script:filterScp}
@@ -774,14 +851,23 @@ $timer.Add_Tick({
   }
  }
  if($healthLines.Count){Add-LogText 'DnsHealth.log' $healthLines}
- foreach($je in $jobErrors){Write-SwitchLog ('JOB_ERROR '+($je | Out-String))}
+ foreach($je in $jobErrors){$script:mutationOut+='LIST_ERROR';Write-SwitchLog ('JOB_ERROR '+($je | Out-String))}
  }
- if($script:mutation -and $jobState -in @('Completed','Failed','Stopped')){
- $m=@($script:mutationOut);if($jobState -ne 'Completed'){$m+= 'LIST_ERROR';Write-SwitchLog ('JOB_STATE '+$jobState)};Write-SwitchLog ('RESULT '+($m -join ' '));Remove-Job $script:mutation -Force;$script:mutation=$null;$script:listTime=[datetime]::MinValue
+ $jobDone=$script:mutation -and $jobState -in @('Completed','Failed','Stopped')
+ if($jobDone -and !$script:portWait){$script:portWait=Get-Date}
+ if($jobDone -and $jobState -eq 'Completed' -and !$script:watch.Stable -and ((Get-Date)-$script:portWait).TotalSeconds -lt 45){$jobDone=$false}
+ if($jobDone){
+ $m=@($script:mutationOut)
+ Write-Ports $script:mutationAction
+ if(!$script:watch.Stable){$m+='LIST_ERROR';Write-SelfTest 'PORTS_UNSTABLE'}
+ if($script:selfTest -and !$script:watch.Clean){$script:selfTest.Failed=$true;$script:selfTest.Lost+=$script:watch.LostTotal;$script:selfTest.MaxOut=[Math]::Max([long]$script:selfTest.MaxOut,$script:watch.WorstMs)}
+ if(-not (Test-MutationResult $m) -or -not ($m -like 'HEALTH_SUMMARY *')){$m+='LIST_ERROR'}
+ $script:listsReady=$false
+ if($jobState -ne 'Completed'){$m+= 'LIST_ERROR';Write-SwitchLog ('JOB_STATE '+$jobState)};Write-SwitchLog ('RESULT '+($m -join ' '));Remove-Job $script:mutation -Force;$script:mutation=$null;$script:listTime=[datetime]::MinValue
  $md=$script:mutationDomain
- if($m -contains 'LIST_SAVED' -and $m -contains 'DNS_OBSERVATION_PENDING'){$script:observations[$md]=[datetime]::UtcNow.AddMinutes(5);$script:confirmed[$md]=@{Kind='Unbekannt';Detail='DNS-Pruefung ausstehend';Stamp=(Get-Date -Format 'MMM dd HH:mm:ss');At=(Get-Date)};Render;$grid.Invalidate()}
+ if($m -notcontains 'LIST_ERROR' -and $m -contains 'LIST_SAVED' -and $m -contains 'DNS_OBSERVATION_PENDING'){$script:observations[$md]=[datetime]::UtcNow.AddMinutes(5);$script:confirmed[$md]=@{Kind='Unbekannt';Detail='DNS-Pruefung ausstehend';Stamp=(Get-Date -Format 'MMM dd HH:mm:ss');At=(Get-Date)};Render;$grid.Invalidate()}
  elseif($m -contains 'DNS_CONFIRMED_ALLOW' -or $m -contains 'DNS_CONFIRMED_BLOCK'){[void]$script:observations.Remove($md)}
- if($script:selfTest -and $m -contains 'LIST_ERROR'){$script:selfTest.Failed=$true;$script:selfTest.Abort=$true}
+ if($script:selfTest -and $m -contains 'LIST_ERROR'){Write-SelfTest 'STEP_ERROR siehe Switch.log';$script:selfTest.Failed=$true;$script:selfTest.Abort=$true}
  if($m -contains 'LIST_SAVED' -and $m -notcontains 'LIST_ERROR'){
   $kind=if($m -contains 'DNS_CONFIRMED_ALLOW'){'Erlaubt'}elseif($m -contains 'DNS_CONFIRMED_BLOCK'){'Gesperrt'}elseif($m -contains 'DNS_CONFIRMED_NEGATIVE'){'Unbekannt'}else{''}
   if($kind){if($script:selfTest -and $md -eq 'example.com'){$script:testEvidence=@{Kind=$kind;At=Get-Date}};$script:confirmed[$md]=@{Kind=$kind;Detail=$(if($kind -eq 'Gesperrt'){'Lokal gesperrt'}elseif($kind -eq 'Erlaubt'){'DNS | Bestaetigt'}else{'DNS | Negativantwort'});Stamp=([datetime]::Now.ToString('MMM dd HH:mm:ss',[Globalization.CultureInfo]::InvariantCulture));At=(Get-Date)};Render;$grid.Invalidate()}
@@ -793,7 +879,7 @@ $timer.Add_Tick({
  $w.Index++;if($w.Index -lt $w.Steps.Count){ChangeList $w.Steps[$w.Index] $w.Domain $true}else{if($w.Operation -eq 'Off'){$script:disabled[$w.Domain]='Off'}else{[void]$script:disabled.Remove($w.Domain)};Save-SwitchState;$script:toggleWork=$null;Render;$grid.Invalidate()}
  }else{$script:toggleWork=$null;$grid.Invalidate();$script:actionNotice='Schalter nicht bestaetigt: '+$w.Domain;Write-SwitchLog ('PENDING '+$w.Domain+' '+($m -join ' '))}
  }else{
- $script:actionNotice=if($m -contains 'DNS_TARGET_UNCONFIRMED' -or $m -contains 'DNS_OBSERVATION_PENDING'){'Liste gespeichert - DNS noch nicht bestaetigt'}elseif($m -contains 'LIST_SAVED' -and $m -notcontains 'LIST_ERROR'){'Listenaktion gespeichert'}else{'Listenaktion nicht bestaetigt - siehe Switch.log'}
+ $script:actionNotice=if($m -contains 'LIST_ERROR'){'Aktion gestoppt - Switch.log pruefen'}elseif($m -contains 'DNS_TARGET_UNCONFIRMED' -or $m -contains 'DNS_OBSERVATION_PENDING'){'Liste gespeichert - DNS noch nicht bestaetigt'}elseif($m -contains 'LIST_SAVED' -and $m -notcontains 'LIST_ERROR'){'Listenaktion gespeichert'}else{'Listenaktion nicht bestaetigt - siehe Switch.log'}
  }
  }
  if($script:probeJob -and $script:probeJob.State -in @('Completed','Failed','Stopped')){
@@ -854,11 +940,12 @@ $timer.Add_Tick({
  if(-not $script:job){$script:streamStarted=Get-Date;$script:job=Start-Job -ArgumentList $ssh.Source,$target -ScriptBlock {param($exe,$dest); $ErrorActionPreference='Continue'; & $exe -p 22 -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=15 -o ServerAliveCountMax=2 $dest 'for f in /etc/stubby/*.yml; do if grep -q GETDNS_TRANSPORT_TLS $f && grep -q 127.0.1.1 $f; then echo DOT 127.0.1.1; fi; done; tail -n 2000 -f /opt/var/log/dnsmasq.log'}}
 
  if($script:selfTestRequested){$status.Text='Selbsttest wartet auf Listen / laufende Aktion ...'}elseif($script:selfTest){$status.Text='Selbsttest: Schritt '+($script:selfTest.Index+1)+' / '+$script:selfTest.Steps.Count}elseif($script:mutation){$status.Text='Listenaktion / DNS-Pruefung im Hintergrund ...'}elseif($script:actionNotice){$status.Text=$script:actionNotice}
+ if(!$script:watch.Ready){$status.Text+=' | DNS-Port pruefen'}
  } catch { if($script:selfTest){Write-SelfTest ('TICK_ERROR '+$_.Exception.Message+' '+$_.ScriptStackTrace)}; $status.Text=$_.Exception.Message; try { Add-Content -LiteralPath (Join-Path $script:dataDir "Monitor-Fehler.log") -Value ($_ | Out-String) -ErrorAction Stop } catch { } }
  finally {$script:tickBusy=$false}
 })
 $f.Add_FormClosing({param($sender,$e) if($script:mutation -or $script:selfTest -or $script:toggleWork){$e.Cancel=$true;$status.Text='Bitte warten, bis die Listenaktion abgeschlossen ist.'}})
-$f.Add_Shown({Write-SelfTest 'MONITOR START VERSION 8.8; F9 starts test';$timer.Start()});$f.Add_FormClosed({$timer.Stop();if($script:probeJob){Remove-Job $script:probeJob -Force};if($script:filterJob){Remove-Job $script:filterJob -Force};if($script:listJob){Remove-Job $script:listJob -Force};if($script:job){Remove-Job $script:job -Force}})
+$f.Add_Shown({Write-SelfTest 'MONITOR START VERSION 8.9; F9 starts test';$timer.Start()});$f.Add_FormClosed({$timer.Stop();$script:watch.Close();if($script:metricJob){Remove-Job $script:metricJob -Force};if($script:probeJob){Remove-Job $script:probeJob -Force};if($script:filterJob){Remove-Job $script:filterJob -Force};if($script:listJob){Remove-Job $script:listJob -Force};if($script:job){Remove-Job $script:job -Force}})
 $f.WindowState = [System.Windows.Forms.FormWindowState]::Maximized
 [void]$f.ShowDialog()
 

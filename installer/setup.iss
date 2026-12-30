@@ -1,9 +1,9 @@
 ﻿[Setup]
 AppId={{7C0E6B1D-52C4-4D0B-9B0F-3A6D1E8F8707}
 AppName=Diversion Live Monitor
-AppVersion=8.8
-AppVerName=Diversion Live Monitor 8.8
-VersionInfoVersion=8.8.0.0
+AppVersion=8.9
+AppVerName=Diversion Live Monitor 8.9
+VersionInfoVersion=8.9.0.0
 VersionInfoDescription=Diversion Live Monitor Setup
 DefaultDirName={localappdata}\Programs\Diversion Live Monitor
 DisableProgramGroupPage=yes
@@ -32,6 +32,8 @@ Source: "DiversionLiveMonitor.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "LIESMICH.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\src\Monitor.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\src\DnsHealth.ps1"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\src\PortWatch.cs"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\src\Telemetry.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\src\FilterIndex.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\src\FilterIndex.cs"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\src\Router-Setup.ps1"; DestDir: "{app}"; Flags: ignoreversion

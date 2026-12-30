@@ -3,3 +3,4 @@ Output/
 *.res
 *.log
 Router.json
+tests/out/

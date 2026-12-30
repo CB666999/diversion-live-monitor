@@ -1,0 +1,47 @@
+name: Test
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  router:
+    name: Router-Skripte
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq busybox dash
+      - name: Syntax mit BusyBox und dash
+        shell: pwsh
+        run: ./tests/Router-Syntax.ps1
+  windows:
+    name: Windows PowerShell 5.1
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Syntax und DNS-Ueberwachung
+        shell: powershell
+        run: ./tests/Test.ps1
+      - name: Setup bauen
+        shell: powershell
+        run: |
+          choco install innosetup --no-progress -y | Out-Null
+          $iscc=@("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe","$env:ProgramFiles\Inno Setup 6\ISCC.exe") | Where-Object {Test-Path $_} | Select-Object -First 1
+          if(!$iscc){throw 'Inno Setup fehlt'}
+          Set-Location installer
+          windres app.rc -O coff -o app.res; if($LASTEXITCODE){throw 'windres'}
+          gcc -municode -mwindows -O2 -s -static launcher.c app.res -o DiversionLiveMonitor.exe -lshell32; if($LASTEXITCODE){throw 'gcc'}
+          & $iscc /Q setup.iss; if($LASTEXITCODE){throw 'ISCC'}
+      - name: Installieren, starten, deinstallieren
+        shell: powershell
+        run: ./tests/Start.ps1
+      - name: Ergebnisse
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diversion-Live-Monitor
+          path: |
+            installer/Output/*.exe
+            tests/out/*

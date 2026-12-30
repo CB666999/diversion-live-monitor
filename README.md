@@ -12,6 +12,8 @@ Windows-Programm, das DNS-Abfragen eines ASUS-Routers mit Asuswrt-Merlin und [Di
 - Domains zur Allowlist oder Denylist hinzufügen und wieder entfernen
 - Denylist-Einträge einzeln ein- und ausschalten
 - Selbsttest (F9), der auch DNS-Ausfälle während einer Listenänderung misst
+- Überwachung des DNS-Ports 53 und der Ports aller verbundenen WireGuard-Tunnel (`Telemetry.log`)
+- Schutz vor gleichzeitigen Änderungen und laufenden Diversion-Updates
 
 ## Voraussetzungen
 
