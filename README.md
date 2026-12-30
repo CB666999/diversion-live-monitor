@@ -55,3 +55,7 @@ ISCC.exe setup.iss
 ## Hinweise
 
 Listenänderungen starten den DNS-Dienst des Routers neu. Nutzung auf eigene Gefahr, vorher eine Sicherung des Routers anlegen.
+
+## Lizenz
+
+[MIT](LICENSE)
