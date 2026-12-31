@@ -69,7 +69,7 @@ function Update-Telemetry {
  }
  if(!$script:metricJob){return}
  foreach($line in @(Receive-Job $script:metricJob -ErrorAction SilentlyContinue)){
-  if($line -like 'GUARD *'){Write-Telemetry $line;continue}
+  if($line -like 'GUARD *'){Add-LogText 'Telemetry.log' ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss.fff')+' '+$line);continue}
   if($line -match '^TUNNELS ([1-5,]+|-)$'){
    if($script:lastTunnels -ne $Matches[1]){$script:lastTunnels=$Matches[1];Write-Telemetry $line;$script:watch.SetTunnels([int[]]@($Matches[1].Split(',') | Where-Object {$_ -match '^[1-5]$'}))}
    continue

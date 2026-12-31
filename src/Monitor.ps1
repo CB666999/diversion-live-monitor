@@ -200,7 +200,7 @@ function ChangeList($action,[string]$explicitDomain="",[bool]$managed=$false) {
  if(!(Test-PortGate $action)){$script:toggleWork=$null;if($script:selfTest){$script:selfTest.Abort=$true};return}
  $script:watch.Begin($d);$script:portWait=$null
  Write-SelfTest "BEGIN $action $d"
- Write-SwitchLog "START $action $d VERSION 8.9.1"
+ Write-SwitchLog "START $action $d VERSION 8.9.2"
  $verifyMode=if($action -eq 'AddBL'){'On'}elseif($action -eq 'AddWL'){'Off'}else{'Observe'}
  if($script:toggleWork){$verifyMode='None';if($script:toggleWork.Index -eq ($script:toggleWork.Steps.Count-1)){$verifyMode=$script:toggleWork.Operation;if($verifyMode -eq 'Delete'){$verifyMode='Observe'}}}
  if($script:probeJob){Remove-Job $script:probeJob -Force;$script:probeJob=$null};[void]$script:observations.Remove($d);[void]$script:confirmed.Remove($d)
@@ -723,7 +723,7 @@ function Write-SelfTest($message){
  Add-LogText 'SelfTest.log' ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss.fff')+' '+$message)
 }
 function Start-SelfTest {
- Write-SelfTest 'F9 REQUEST VERSION 8.9.1'
+ Write-SelfTest 'F9 REQUEST VERSION 8.9.2'
  if($script:selfTest -or $script:selfTestRequested){Write-SelfTest 'IGNORED already requested';return}
  $script:selfTestRequested=Get-Date
 }
@@ -947,7 +947,7 @@ $timer.Add_Tick({
  finally {$script:tickBusy=$false}
 })
 $f.Add_FormClosing({param($sender,$e) if($script:mutation -or $script:selfTest -or $script:toggleWork){$e.Cancel=$true;$status.Text='Bitte warten, bis die Listenaktion abgeschlossen ist.'}})
-$f.Add_Shown({Write-SelfTest 'MONITOR START VERSION 8.9.1; F9 starts test';$timer.Start()});$f.Add_FormClosed({$timer.Stop();$script:watch.Close();if($script:metricJob){Remove-Job $script:metricJob -Force};if($script:probeJob){Remove-Job $script:probeJob -Force};if($script:filterJob){Remove-Job $script:filterJob -Force};if($script:listJob){Remove-Job $script:listJob -Force};if($script:job){Remove-Job $script:job -Force}})
+$f.Add_Shown({Write-SelfTest 'MONITOR START VERSION 8.9.2; F9 starts test';$timer.Start()});$f.Add_FormClosed({$timer.Stop();$script:watch.Close();if($script:metricJob){Remove-Job $script:metricJob -Force};if($script:probeJob){Remove-Job $script:probeJob -Force};if($script:filterJob){Remove-Job $script:filterJob -Force};if($script:listJob){Remove-Job $script:listJob -Force};if($script:job){Remove-Job $script:job -Force}})
 $f.WindowState = [System.Windows.Forms.FormWindowState]::Maximized
 [void]$f.ShowDialog()
 

@@ -1,9 +1,9 @@
 ﻿[Setup]
 AppId={{7C0E6B1D-52C4-4D0B-9B0F-3A6D1E8F8707}
 AppName=Diversion Live Monitor
-AppVersion=8.9.1
-AppVerName=Diversion Live Monitor 8.9.1
-VersionInfoVersion=8.9.1.0
+AppVersion=8.9.2
+AppVerName=Diversion Live Monitor 8.9.2
+VersionInfoVersion=8.9.2.0
 VersionInfoDescription=Diversion Live Monitor Setup
 DefaultDirName={localappdata}\Programs\Diversion Live Monitor
 DisableProgramGroupPage=yes

@@ -19,6 +19,11 @@ public static class FakeDns{
 }
 '@
 function Assert([bool]$ok,[string]$text){if(!$ok){throw "FEHLER: $text"};"OK $text"}
+# Doppelte Regeln, auch nur in Gross-/Kleinschreibung verschieden, duerfen den Index nicht stoppen
+$t=Join-Path ([IO.Path]::GetTempPath()) 'diversion-test';[void](New-Item -ItemType Directory -Force $t)
+[IO.File]::WriteAllText("$t\a.txt","local=/ads.test/`nlocal=/Ads.test/`n");[IO.File]::WriteAllText("$t\b.txt","0.0.0.0 ads.test`n")
+$x=New-Object DiversionFilterIndex;$x.AddSource("$t\a.txt",0);$x.AddSource("$t\b.txt",1);[void]$x.Save("$t\a.txt","$t\index.tsv")
+$y=New-Object DiversionFilterIndex;$y.Load("$t\index.tsv");Assert (($y.Match('www.ads.test') -join ',') -eq '0,1') 'Filterindex mit doppelten Regeln'
 foreach($p in 5310,5311,5312){[FakeDns]::Start($p)}
 $w=[PortWatch]::new('127.0.0.1',[int[]]@(5310,5311,5312,5313))
 $w.SetTunnels([int[]]@(1,2));$w.Begin('example.com');Start-Sleep 5
