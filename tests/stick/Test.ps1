@@ -17,6 +17,6 @@ $r=@{VomRouter=$true;Router='192.0.2.1';Benutzer='test'}
 '-- klonen';& $k @p @r
 $n=Get-Disk | Where-Object {[string]$_.BusType -eq $p.Bus};$w=New-Object RawDisk([int]$n.Number,$false);$q=$w.Read(1MB,$b.Length-1MB);$w.Dispose();$c=New-Object byte[] $q.Length;[Array]::Copy($b,1MB,$c,0,$c.Length);if(![RawDisk]::Same($q,$c)){throw 'Klon weicht ab'};'OK Klon identisch'
 
-'-- mit Rueckfrage: falsche Eingabe';$p.Test=$false;$script:antwort='nein';function global:Read-Host($x){"[Frage] $x -> $($script:antwort)" | Out-Host;$script:antwort}
+'-- mit Rueckfrage: falsche Eingabe';$p.Test=$false;$global:antwort='nein';function global:Read-Host($x){"[Frage] $x -> $($global:antwort)" | Out-Host;$global:antwort}
 Remove-Item C:\stick\* -Force;& $k @p @r;if(Test-Path C:\stick\Swap.img){throw 'trotz Nein kopiert'};'OK nichts passiert'
-'-- mit Rueckfrage: LOESCHEN';$script:antwort='LOESCHEN';& $k @p @r
+'-- mit Rueckfrage: LOESCHEN';$global:antwort='LOESCHEN';& $k @p @r

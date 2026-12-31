@@ -5,6 +5,12 @@ on:
 permissions:
   contents: read
 jobs:
+  arm:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get install -y -qq busybox-static >/dev/null; uname -srm; sudo --preserve-env=GITHUB_WORKSPACE bash tests/stick/arm.sh && sudo --preserve-env=GITHUB_WORKSPACE bash tests/stick/gross.sh
   windows:
     runs-on: windows-latest
     timeout-minutes: 8
